@@ -34,14 +34,14 @@ switch ($Command) {
 
     'setup' {
         Assert-Gh
-        $remote = git remote 2>$null
+        $remote = git remote
         if ($remote -contains 'origin') {
             Write-Host "既にリモート(origin)が設定されています。setupは不要です。" -ForegroundColor Yellow
             break
         }
         $repoName = Split-Path $RepoDir -Leaf
         git add -A
-        git commit -m "initial commit" 2>$null
+        git commit -m "initial commit"
         gh repo create $repoName --public --source . --remote origin --push
         if ($LASTEXITCODE -ne 0) { throw "リポジトリ作成に失敗しました。" }
         Write-Host ""
@@ -59,7 +59,7 @@ switch ($Command) {
         if (-not $Name) { throw "問題名を指定してください。例: .\arai60.ps1 new two-sum -Url https://leetcode.com/problems/two-sum/" }
         # mainを最新にしてから問題名ブランチを作成
         git checkout main
-        if (git remote 2>$null) { git pull origin main 2>$null }
+        if (git remote) { git pull origin main }
         git checkout -b $Name
         New-Item -ItemType Directory -Force $Name | Out-Null
         $mdPath = Join-Path $Name "$Name.md"
@@ -88,7 +88,6 @@ switch ($Command) {
     }
 
     'submit' {
-        Assert-Gh
         $branch = (git rev-parse --abbrev-ref HEAD).Trim()
         if ($branch -eq 'main') { throw "mainブランチにいます。先に「.\arai60.ps1 new 問題名」で問題ブランチを作ってください。" }
         $mdPath = Join-Path $branch "$branch.md"
@@ -99,20 +98,40 @@ switch ($Command) {
         if (-not $link) { $link = '' }
 
         git add $branch
-        git commit -m $branch 2>$null
+        git commit -m $branch
         git push -u origin $branch
         if ($LASTEXITCODE -ne 0) { throw "プッシュに失敗しました。" }
 
-        # base=main, compare=問題名ブランチ でPR作成(既存PRがあればそのURLを取得)
-        $prUrl = gh pr create --base main --head $branch --title $branch --body "問題リンク: $link" 2>$null
-        if ($LASTEXITCODE -ne 0) {
-            $prUrl = gh pr view $branch --json url --jq .url
+        # ghにログイン済みならPRを自動作成、未ログインならブラウザでPR作成画面を開く
+        $ghOk = $false
+        if (Get-Command gh -ErrorAction SilentlyContinue) {
+            gh auth status *> $null
+            if ($LASTEXITCODE -eq 0) { $ghOk = $true }
         }
-        $prUrl = "$prUrl".Trim()
 
-        Set-Clipboard $prUrl
-        Write-Host ""
-        Write-Host "PRを作成しました: $prUrl" -ForegroundColor Green
-        Write-Host "URLはクリップボードにコピー済みです。Discordの #レビュー依頼 に貼り付けて投稿してください。" -ForegroundColor Cyan
+        if ($ghOk) {
+            # base=main, compare=問題名ブランチ でPR作成(既存PRがあればそのURLを取得)
+            $prUrl = gh pr create --base main --head $branch --title $branch --body "問題リンク: $link"
+            if ($LASTEXITCODE -ne 0) {
+                $prUrl = gh pr view $branch --json url --jq .url
+            }
+            $prUrl = "$prUrl".Trim()
+
+            Set-Clipboard $prUrl
+            Write-Host ""
+            Write-Host "PRを作成しました: $prUrl" -ForegroundColor Green
+            Write-Host "URLはクリップボードにコピー済みです。Discordの #レビュー依頼 に貼り付けて投稿してください。" -ForegroundColor Cyan
+        }
+        else {
+            # フォールバック: PR作成画面をブラウザで開く(タイトル・説明は入力済み)
+            $remoteUrl = (git remote get-url origin).Trim() -replace '\.git$', ''
+            $body = [uri]::EscapeDataString("問題リンク: $link")
+            $compareUrl = "$remoteUrl/compare/main...${branch}?expand=1&title=$branch&body=$body"
+            Start-Process $compareUrl
+            Write-Host ""
+            Write-Host "ブラウザでPR作成画面を開きました。「Create pull request」を押してください。" -ForegroundColor Green
+            Write-Host "作成後のPRのURLをDiscordの #レビュー依頼 に貼り付けて投稿してください。" -ForegroundColor Cyan
+            Write-Host "(ヒント: 一度「gh auth login」でログインすれば、次回からPR作成も全自動になります)" -ForegroundColor DarkGray
+        }
     }
 }
